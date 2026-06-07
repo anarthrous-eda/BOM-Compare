@@ -1,0 +1,7 @@
+{
+  "designator":   ["designator", "reference", "ref"],
+  "partName":     ["partname", "name", "part name", "part number", "mpn"],
+  "description":  ["description", "desc"],
+  "quantity":     ["quantity", "qty", "q"],
+  "manufacturer": ["manufacturer", "mfr", "mfg"]
+}
