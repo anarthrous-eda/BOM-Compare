@@ -104,6 +104,9 @@ with a valid Part Name header is used; if none has one, an error is raised.
 Parts are matched between BOMs by **Part Name**.
 
 ---
+## Screenshot
+
+![Screenshot](screenshots/screenshot.png)
 
 ## Files
 
