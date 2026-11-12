@@ -313,6 +313,164 @@ def format_designators_with_line_breaks(designator_string, items_per_line=10):
     
     return ''.join(formatted_parts)
 
+# Sort/filter UI embedded in the generated report (kept in sync with bom_compare.html).
+REPORT_TABLE_CSS = """
+        .table-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+        .table-toolbar input[type=search] { padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; min-width: 280px; flex: 0 1 360px; }
+        .table-toolbar input[type=search]:focus { outline: 2px solid #93c5fd; border-color: #2563eb; }
+        .type-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+        .chip { cursor: pointer; border: 1px solid transparent; font-family: inherit; }
+        .chip.off { opacity: 0.35; text-decoration: line-through; }
+        .reset-btn { padding: 6px 12px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; font-size: 13px; color: #374151; cursor: pointer; font-family: inherit; }
+        .reset-btn:hover { background: #f3f4f6; }
+        .row-count { margin-left: auto; color: #6b7280; font-size: 13px; }
+        th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+        th.sortable:hover { color: #111827; }
+        .sort-arrow { margin-left: 4px; opacity: 0.35; }
+        .sort-arrow.active { opacity: 1; color: #2563eb; }
+        @media print { .table-toolbar > :not(.row-count) { display: none; } .sort-arrow { display: none; } }"""
+
+REPORT_TABLE_TOOLBAR = """
+        <div class="table-toolbar">
+            <input type="search" id="tableSearch" placeholder="Search part, manufacturer, description, designator...">
+            <div class="type-chips" id="typeChips"></div>
+            <button type="button" class="reset-btn" id="resetFilters">Reset</button>
+            <span class="row-count" id="rowCount"></span>
+        </div>
+
+        <table id="bomTable">"""
+
+REPORT_TABLE_SCRIPT = """
+    <script>
+    (function () {
+        var table = document.getElementById("bomTable");
+        if (!table || !table.tBodies.length) return;
+        var tbody = table.tBodies[0];
+        var rows = Array.prototype.slice.call(tbody.rows);
+        var search = document.getElementById("tableSearch");
+        var chipBox = document.getElementById("typeChips");
+        var countEl = document.getElementById("rowCount");
+        var resetBtn = document.getElementById("resetFilters");
+        var TYPES = [
+            ["REMOVED", "Removed", "badge-removed"],
+            ["ADDED", "Added", "badge-added"],
+            ["QUANTITY_CHANGED", "Qty Changed", "badge-changed"],
+            ["QUANTITY_CHANGED_WITH_DESIGNATOR", "Qty + Designator", "badge-changed"],
+            ["DESIGNATOR_CHANGED", "Designator Changed", "badge-designator"]
+        ];
+        var rank = {};
+        TYPES.forEach(function (t, i) { rank[t[0]] = i; });
+        var NUMERIC = { 4: true, 5: true, 6: true };
+        var hiddenTypes = {};
+        var sortCol = -1, sortDir = 0;
+
+        rows.forEach(function (r, i) {
+            r.setAttribute("data-idx", i);
+            r.setAttribute("data-search", r.textContent.toLowerCase());
+        });
+
+        function resize() {
+            try {
+                var f = window.frameElement;
+                if (f) f.style.height = (document.body.scrollHeight + 40) + "px";
+            } catch (e) {}
+        }
+
+        function apply() {
+            var terms = search.value.toLowerCase().split(" ").filter(function (t) { return t; });
+            var shown = 0;
+            rows.forEach(function (r) {
+                var ok = !hiddenTypes[r.getAttribute("data-type")];
+                if (ok) {
+                    var hay = r.getAttribute("data-search");
+                    for (var i = 0; i < terms.length; i++) {
+                        if (hay.indexOf(terms[i]) === -1) { ok = false; break; }
+                    }
+                }
+                r.style.display = ok ? "" : "none";
+                if (ok) shown++;
+            });
+            countEl.textContent = "Showing " + shown + " of " + rows.length + " rows";
+            resize();
+        }
+
+        TYPES.forEach(function (t) {
+            var n = rows.filter(function (r) { return r.getAttribute("data-type") === t[0]; }).length;
+            if (!n) return;
+            var chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "chip badge " + t[2];
+            chip.textContent = t[1] + " (" + n + ")";
+            chip.title = "Click to show/hide " + t[1] + " rows";
+            chip.setAttribute("data-type", t[0]);
+            chip.addEventListener("click", function () {
+                hiddenTypes[t[0]] = !hiddenTypes[t[0]];
+                chip.classList.toggle("off", !!hiddenTypes[t[0]]);
+                apply();
+            });
+            chipBox.appendChild(chip);
+        });
+
+        function key(r, col) {
+            if (col === 0) return rank[r.getAttribute("data-type")];
+            var txt = r.cells[col].textContent.trim();
+            if (NUMERIC[col]) {
+                var v = parseFloat(txt.replace("+", ""));
+                return isNaN(v) ? -Infinity : v;
+            }
+            return txt === "-" ? "" : txt.toLowerCase();
+        }
+
+        var headers = Array.prototype.slice.call(table.tHead.rows[0].cells);
+        var arrows = headers.map(function (th, col) {
+            th.classList.add("sortable");
+            th.title = "Click to sort";
+            var a = document.createElement("span");
+            a.className = "sort-arrow";
+            th.appendChild(a);
+            th.addEventListener("click", function () {
+                if (sortCol === col) sortDir = sortDir === 1 ? -1 : (sortDir === -1 ? 0 : 1);
+                else { sortCol = col; sortDir = 1; }
+                sortRows();
+            });
+            return a;
+        });
+
+        function sortRows() {
+            var sorted = rows.slice();
+            sorted.sort(function (a, b) {
+                if (sortDir !== 0) {
+                    var ka = key(a, sortCol), kb = key(b, sortCol), c;
+                    if (typeof ka === "number") c = ka - kb;
+                    else c = String(ka).localeCompare(String(kb), undefined, { numeric: true, sensitivity: "base" });
+                    if (c) return c * sortDir;
+                }
+                return a.getAttribute("data-idx") - b.getAttribute("data-idx");
+            });
+            sorted.forEach(function (r) { tbody.appendChild(r); });
+            arrows.forEach(function (a, i) {
+                a.textContent = (i === sortCol && sortDir) ? String.fromCharCode(sortDir === 1 ? 9650 : 9660) : String.fromCharCode(8597);
+                a.classList.toggle("active", i === sortCol && sortDir !== 0);
+            });
+        }
+
+        search.addEventListener("input", apply);
+        resetBtn.addEventListener("click", function () {
+            search.value = "";
+            hiddenTypes = {};
+            Array.prototype.forEach.call(chipBox.children, function (c) { c.classList.remove("off"); });
+            sortCol = -1; sortDir = 0;
+            sortRows();
+            apply();
+        });
+
+        sortRows();
+        apply();
+    })();
+    </script>
+"""
+
+
 def generate_html_report(quote_file, current_file, output_file='bom_comparison_report.html'):
     """Generate HTML report comparing two BOM files."""
     
@@ -574,6 +732,7 @@ def generate_html_report(quote_file, current_file, output_file='bom_comparison_r
                 padding: 20px;
             }}
         }}
+{REPORT_TABLE_CSS}
     </style>
 </head>
 <body>
@@ -664,7 +823,7 @@ def generate_html_report(quote_file, current_file, output_file='bom_comparison_r
     html += """            </ul>
         </div>
         
-        <table>
+""" + REPORT_TABLE_TOOLBAR + """
             <thead>
                 <tr>
                     <th>Change Type</th>
@@ -857,7 +1016,7 @@ def generate_html_report(quote_file, current_file, output_file='bom_comparison_r
             designator_cell = f'<div class="description" title="{quote_des}">{quote_des_formatted}</div>'
             current_designator_cell = f'<div class="description" title="{current_des}">{current_des_formatted}</div>'
         
-        html += f"""                <tr>
+        html += f"""                <tr data-type="{change['changeType']}">
                     <td>{badge_text if change['changeType'] == 'QUANTITY_CHANGED_WITH_DESIGNATOR' else f'<span class="badge {badge_class}">{badge_text}</span>'}</td>
                     <td class="part-name">{change['partName']}</td>
                     <td class="manufacturer">{manufacturer}</td>
@@ -873,6 +1032,7 @@ def generate_html_report(quote_file, current_file, output_file='bom_comparison_r
     html += f"""            </tbody>
         </table>
     </div>
+{REPORT_TABLE_SCRIPT}
 </body>
 </html>
 """
